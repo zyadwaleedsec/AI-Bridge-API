@@ -1,0 +1,14 @@
+# Python environment
+venv/
+__pycache__/
+*.pyc
+
+# Database
+users.db
+
+# Sensitive Info
+.env
+
+# Uploaded files
+uploads/*
+!uploads/.gitkeep

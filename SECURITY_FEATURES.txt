@@ -1,0 +1,226 @@
+AI BRIDGE API — SECURITY FEATURES
+===================================
+
+
+LAYER 1 — AUTHENTICATION
+--------------------------
+
+1. bcrypt Password Hashing
+   Passwords are never stored as plain text. They are hashed using bcrypt,
+   an algorithm specifically designed for passwords because it is
+   intentionally slow, includes a random salt per user, and becomes
+   harder to crack as hardware improves over time.
+
+2. Auto-Rehash on Login
+   If the hashing cost factor is upgraded in the future, any user who
+   logs in will automatically have their stored hash upgraded without
+   needing to reset their password.
+
+3. Two-Factor Authentication via SMS (OTP)
+   Login is a two-step process. The correct password alone is not enough
+   to access the account. A one-time code is sent to the user's registered
+   phone number via Twilio and must be submitted to receive a token.
+   This means a stolen password is useless without the physical phone.
+
+
+LAYER 2 — OTP / 2FA PROTECTION
+--------------------------------
+
+4. Cryptographically Secure OTP Generation
+   The 6-digit code is generated using Python's secrets module, which
+   reads from the operating system's hardware entropy source. This makes
+   the code mathematically unpredictable. The old random module was
+   replaced because it uses a predictable algorithm that an attacker
+   could exploit to guess future codes.
+
+5. OTP Expires After 5 Minutes
+   Each code has a strict 5-minute validity window. An intercepted code
+   becomes useless after that window closes, limiting the damage from
+   SMS interception or a slow attacker.
+
+6. OTP is Single-Use
+   Once a code is successfully used, it is permanently marked as used
+   in the database. Submitting the same code a second time is rejected,
+   even if the 5-minute window has not expired yet.
+
+7. Old OTPs Are Deleted Before Issuing a New One
+   Every time a new code is generated, all previous codes for that phone
+   number are deleted. This prevents old unused codes from accumulating
+   and being used later.
+
+
+LAYER 3 — JWT TOKEN MANAGEMENT
+--------------------------------
+
+8. Short-Lived Access Token (15 Minutes)
+   The token used in every API request expires after 15 minutes. If it
+   is stolen (e.g. from a log file or network interception), the attacker
+   has a very small window before it becomes worthless.
+
+9. Long-Lived Refresh Token (7 Days)
+   A separate refresh token is issued alongside the access token. When
+   the access token expires, the client uses the refresh token to get
+   a new one without asking the user to log in again. This keeps the
+   session alive while keeping the short-lived access token secure.
+
+10. Separate Signing Secrets for Each Token Type
+    The access token and the refresh token are signed with two completely
+    different secret keys. Compromising one key does not affect the other
+    token type.
+
+11. Token Type Claim Enforced
+    Each token carries a "type" field (access or refresh) that is validated
+    on every use. A refresh token cannot be submitted where an access token
+    is expected, and vice versa. This blocks token substitution attacks.
+
+
+LAYER 4 — SESSION & LOGOUT
+----------------------------
+
+12. Real Stateful Logout (Token Blacklist)
+    Standard JWTs cannot be cancelled before they expire. This API solves
+    that by maintaining a server-side blacklist. When the user logs out,
+    their token is added to the blacklist and immediately rejected on any
+    future request, even if it has not expired yet.
+
+13. Blacklist Checked Before Signature Verification
+    The blacklist check happens as the very first step when a request
+    arrives, before any cryptographic work is done. This means revoked
+    tokens are rejected instantly without wasting server resources.
+
+14. Refresh Token Also Revoked on Logout
+    The logout endpoint accepts the refresh token as well and blacklists
+    it too. Without this, a user could log out but an attacker holding
+    the refresh token could silently keep generating new access tokens
+    for up to 7 days.
+
+
+LAYER 5 — BRUTE-FORCE & RATE LIMITING
+---------------------------------------
+
+15. Per-Account Login Lockout
+    After 5 consecutive failed login attempts on the same account, that
+    account is locked for 15 minutes. The lockout is tied to the email
+    or phone number, not the IP address, so it cannot be bypassed by
+    rotating through different IP addresses (credential stuffing).
+
+16. Lockout Checked Before Hitting the Database
+    When an account is locked, the request is rejected immediately before
+    any database query runs. This saves resources and prevents any
+    additional information from leaking.
+
+17. Counter Resets on Successful Login
+    A successful login clears the failure counter completely, so a
+    legitimate user who mistyped their password a few times is not
+    permanently penalised.
+
+18. Lockout Counter Resets After Expiry
+    When the 15-minute lockout period ends, the failure counter is reset
+    to zero. The user gets a completely fresh set of 5 attempts rather
+    than being locked again on the very next wrong password.
+
+19. IP-Based Rate Limiting on Every Endpoint
+    Every single endpoint in the API is decorated with a rate limiter
+    that restricts the number of requests per minute from any single
+    IP address. This is a separate layer of defence on top of the
+    per-account lockout.
+
+
+LAYER 6 — INPUT VALIDATION
+----------------------------
+
+20. Strong Password Policy
+    Passwords must be at least 8 characters and contain at least one
+    uppercase letter, one lowercase letter, one digit, and one special
+    character. This policy is enforced at both registration and whenever
+    a password is updated.
+
+21. Egyptian Phone Number Validation
+    Phone numbers are validated against a strict regex that only accepts
+    real Egyptian mobile numbers (+2010, +2011, +2012, +2015). Any other
+    format is rejected before it reaches the database.
+
+22. Email Format Validation
+    Emails are validated using Pydantic's EmailStr type, which uses the
+    email-validator library under the hood for full RFC 5322 compliance.
+
+23. Province Whitelist Validation
+    The province field is checked against a hardcoded list of all 27
+    Egyptian governorates. Any value not on this list is rejected.
+    This prevents arbitrary strings from being stored in the database.
+
+
+LAYER 7 — FILE UPLOAD SECURITY
+--------------------------------
+
+24. MIME Type Whitelist
+    Only JPEG, PNG, and WebP images are accepted. The check is done
+    against the Content-Type header, not the file extension. Any other
+    file type is rejected before it is read or saved.
+
+25. File Extension Derived From MIME Type, Not Filename
+    The saved file extension is determined by the validated MIME type,
+    not by the filename the user submitted. This prevents attacks where
+    a malicious file is named something like "shell.php.jpg" to trick
+    the server into saving it with a dangerous extension.
+
+26. 5 MB File Size Cap
+    The uploaded file is checked for size before anything is written to
+    disk. Files larger than 5 MB are rejected with HTTP 413. Without
+    this limit, an attacker could upload huge files repeatedly to exhaust
+    disk space and take the server down.
+
+
+LAYER 8 — AUTHORIZATION & ACCESS CONTROL
+------------------------------------------
+
+27. JWT Required on All Sensitive Endpoints
+    Every endpoint that reads or modifies user data requires a valid,
+    non-expired, non-revoked JWT in the Authorization header. Unauthenticated
+    requests are rejected with HTTP 401 before any business logic runs.
+
+28. Role-Based Access Control (Admin vs User)
+    The User model has an is_admin flag. The endpoint that lists all users
+    is restricted to admins only. Regular users are blocked with HTTP 403.
+
+29. Ownership Check on User Resources
+    A regular user can only read, update, or delete their own account.
+    Trying to access another user's data returns HTTP 403, even with a
+    valid token. An admin can access any account.
+
+
+LAYER 9 — SECRETS MANAGEMENT
+------------------------------
+
+30. All Secrets Loaded From Environment Variables
+    No API keys, signing secrets, or credentials are hardcoded in the
+    source code. All sensitive values (SECRET_KEY, REFRESH_SECRET,
+    TWILIO_SID, TWILIO_TOKEN, AI_KEY) are read from environment variables
+    at startup. This means secrets are never committed to version control.
+
+
+LAYER 10 — INFRASTRUCTURE
+---------------------------
+
+31. CORS Origin Restriction
+    In production, the API only accepts requests from the domain specified
+    in the ALLOWED_ORIGIN environment variable. The wildcard (*) is only
+    used as a fallback for local development. This prevents other websites
+    from making authenticated requests to the API on behalf of a logged-in user.
+
+32. Generic Error Messages on Login Failure
+    Whether the login fails because the username does not exist or because
+    the password is wrong, the API always returns the exact same message:
+    "Invalid credentials." This prevents user enumeration, where an attacker
+    probes the API to build a list of valid usernames or emails.
+
+33. AI Proxy Timeout Handling
+    Requests forwarded to the external AI model have a strict 30-second
+    timeout. If the AI service does not respond in time, the API returns
+    HTTP 504 instead of hanging indefinitely. This prevents a slow
+    upstream service from blocking all API workers.
+
+
+===================================
+TOTAL: 33 SECURITY FEATURES
+===================================
